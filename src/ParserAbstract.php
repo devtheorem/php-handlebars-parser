@@ -211,9 +211,30 @@ abstract class ParserAbstract
 
         $this->errorState = 0;
 
+        // Parser tables are read on every iteration: local variables are cheaper to access than properties.
+        // $this->tokens isn't copied, since readNextToken() appends to it during the parse.
+        $tokenMap = $this->tokenMap;
+        $actionBase = $this->actionBase;
+        $actionTableSize = $this->actionTableSize;
+        $actionCheck = $this->actionCheck;
+        $actionTable = $this->action;
+        $defaultAction = $this->defaultAction;
+        $numNonLeafStates = $this->numNonLeafStates;
+        $YY2TBLSTATE = $this->YY2TBLSTATE;
+        $actionDefault = $this->actionDefault;
+        $ruleToLength = $this->ruleToLength;
+        $reduceCallbacks = $this->reduceCallbacks;
+        $ruleToNonTerminal = $this->ruleToNonTerminal;
+        $gotoBase = $this->gotoBase;
+        $gotoCheck = $this->gotoCheck;
+        $gotoTable = $this->goto;
+        $gotoDefault = $this->gotoDefault;
+        $unexpectedTokenRule = $this->unexpectedTokenRule;
+        $errorSymbol = $this->errorSymbol;
+
         for (; ;) {
-            if ($this->actionBase[$state] === 0) {
-                $rule = $this->actionDefault[$state];
+            if ($actionBase[$state] === 0) {
+                $rule = $actionDefault[$state];
             } else {
                 if ($symbol === self::SYMBOL_NONE) {
                     $token = $this->tokens[++$this->tokenPos] ?? $this->readNextToken();
@@ -221,22 +242,22 @@ abstract class ParserAbstract
 
                     // Map the lexer token id to the internally used symbols.
                     $tokenValue = $token->text;
-                    if (!isset($this->tokenMap[$tokenName])) {
+                    if (!isset($tokenMap[$tokenName])) {
                         throw new \RangeException(sprintf(
                             'The lexer returned an invalid token (name=%s, value=%s)',
                             $tokenName,
                             $tokenValue,
                         ));
                     }
-                    $symbol = $this->tokenMap[$tokenName];
+                    $symbol = $tokenMap[$tokenName];
                 }
 
-                $idx = $this->actionBase[$state] + $symbol;
-                if ((($idx >= 0 && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $symbol)
-                     || ($state < $this->YY2TBLSTATE
-                         && ($idx = $this->actionBase[$state + $this->numNonLeafStates] + $symbol) >= 0
-                         && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $symbol))
-                    && ($action = $this->action[$idx]) !== $this->defaultAction) {
+                $idx = $actionBase[$state] + $symbol;
+                // The check table is a list, so a lookup outside of it finds no entry, like the bounds checks
+                if ((($actionCheck[$idx] ?? -1) === $symbol
+                     || ($state < $YY2TBLSTATE
+                         && ($actionCheck[$idx = $actionBase[$state + $numNonLeafStates] + $symbol] ?? -1) === $symbol))
+                    && ($action = $actionTable[$idx]) !== $defaultAction) {
                     /*
                      * >= numNonLeafStates: shift and reduce
                      * > 0: shift
@@ -259,17 +280,17 @@ abstract class ParserAbstract
                             --$this->errorState;
                         }
 
-                        if ($action < $this->numNonLeafStates) {
+                        if ($action < $numNonLeafStates) {
                             continue;
                         }
 
                         /* $yyn >= numNonLeafStates means shift-and-reduce */
-                        $rule = $action - $this->numNonLeafStates;
+                        $rule = $action - $numNonLeafStates;
                     } else {
                         $rule = -$action;
                     }
                 } else {
-                    $rule = $this->actionDefault[$state];
+                    $rule = $actionDefault[$state];
                 }
             }
 
@@ -280,36 +301,46 @@ abstract class ParserAbstract
                     /** @phpstan-ignore return.type */
                     return $this->semValue;
                 }
-                if ($rule !== $this->unexpectedTokenRule) {
+                if ($rule !== $unexpectedTokenRule) {
                     /* reduce */
                     //$this->traceReduce($rule);
 
-                    $ruleLength = $this->ruleToLength[$rule];
-                    $callback = $this->reduceCallbacks[$rule];
+                    $ruleLength = $ruleToLength[$rule];
+                    $callback = $reduceCallbacks[$rule];
                     if ($callback !== null) {
                         $callback($this, $stackPos);
-                    } elseif ($ruleLength > 0) {
+                    } elseif ($ruleLength > 1) {
                         $this->semValue = $this->semStack[$stackPos - $ruleLength + 1];
                     }
 
                     /* Goto - shift nonterminal */
-                    $lastTokenEnd = $this->tokenEndStack[$stackPos];
                     $stackPos -= $ruleLength;
-                    $nonTerminal = $this->ruleToNonTerminal[$rule];
-                    $idx = $this->gotoBase[$nonTerminal] + $stateStack[$stackPos];
-                    if ($idx >= 0 && $idx < $this->gotoTableSize && $this->gotoCheck[$idx] === $nonTerminal) {
-                        $state = $this->goto[$idx];
+                    $nonTerminal = $ruleToNonTerminal[$rule];
+                    $idx = $gotoBase[$nonTerminal] + $stateStack[$stackPos];
+                    if (($gotoCheck[$idx] ?? -1) === $nonTerminal) {
+                        $state = $gotoTable[$idx];
                     } else {
-                        $state = $this->gotoDefault[$nonTerminal];
+                        $state = $gotoDefault[$nonTerminal];
                     }
 
-                    ++$stackPos;
-                    $stateStack[$stackPos] = $state;
-                    $this->semStack[$stackPos] = $this->semValue;
-                    $this->tokenEndStack[$stackPos] = $lastTokenEnd;
-                    if ($ruleLength === 0) {
-                        // Empty productions use the start attributes of the lookahead token.
-                        $this->tokenStartStack[$stackPos] = $this->tokenPos;
+                    if ($ruleLength === 1) {
+                        // The nonterminal replaces its only symbol, which has the same start and end,
+                        // and without an action also the same value.
+                        ++$stackPos;
+                        $stateStack[$stackPos] = $state;
+                        if ($callback !== null) {
+                            $this->semStack[$stackPos] = $this->semValue;
+                        }
+                    } else {
+                        $lastTokenEnd = $this->tokenEndStack[$stackPos + $ruleLength];
+                        ++$stackPos;
+                        $stateStack[$stackPos] = $state;
+                        $this->semStack[$stackPos] = $this->semValue;
+                        $this->tokenEndStack[$stackPos] = $lastTokenEnd;
+                        if ($ruleLength === 0) {
+                            // Empty productions use the start attributes of the lookahead token.
+                            $this->tokenStartStack[$stackPos] = $this->tokenPos;
+                        }
                     }
                 } else {
                     /* error */
@@ -324,12 +355,12 @@ abstract class ParserAbstract
 
                             // Pop until error-expecting state uncovered
                             while (!(
-                                (($idx = $this->actionBase[$state] + $this->errorSymbol) >= 0
-                                    && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $this->errorSymbol)
-                                || ($state < $this->YY2TBLSTATE
-                                    && ($idx = $this->actionBase[$state + $this->numNonLeafStates] + $this->errorSymbol) >= 0
-                                    && $idx < $this->actionTableSize && $this->actionCheck[$idx] === $this->errorSymbol)
-                            ) || ($action = $this->action[$idx]) === $this->defaultAction) { // Not totally sure about this
+                                (($idx = $actionBase[$state] + $errorSymbol) >= 0
+                                    && $idx < $actionTableSize && $actionCheck[$idx] === $errorSymbol)
+                                || ($state < $YY2TBLSTATE
+                                    && ($idx = $actionBase[$state + $numNonLeafStates] + $errorSymbol) >= 0
+                                    && $idx < $actionTableSize && $actionCheck[$idx] === $errorSymbol)
+                            ) || ($action = $actionTable[$idx]) === $defaultAction) { // Not totally sure about this
                                 if ($stackPos <= 0) {
                                     // Could not recover from error
                                     throw new \Exception('Parse error: failed to recover from error');
@@ -360,12 +391,12 @@ abstract class ParserAbstract
                     }
                 }
 
-                if ($state < $this->numNonLeafStates) {
+                if ($state < $numNonLeafStates) {
                     break;
                 }
 
                 /* >= numNonLeafStates means shift-and-reduce */
-                $rule = $state - $this->numNonLeafStates;
+                $rule = $state - $numNonLeafStates;
             }
         }
     }
