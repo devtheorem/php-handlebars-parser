@@ -371,7 +371,7 @@ abstract class ParserAbstract
 
                             //$this->traceShift($this->errorSymbol);
                             ++$stackPos;
-                            $stateStack[$stackPos] = $state = ($action ?? 0);
+                            $stateStack[$stackPos] = $state = $action;
 
                             // We treat the error symbol as being empty, so we reset the end attributes
                             // to the end attributes of the last non-error symbol
